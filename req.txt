@@ -6,3 +6,5 @@ djangorestframework_simplejwt==5.5.1
 phonenumbers==9.0.16
 PyJWT==2.10.1
 sqlparse==0.5.3
+cryptography>=42
+requests>=2.31

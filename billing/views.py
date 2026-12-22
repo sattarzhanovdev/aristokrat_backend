@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import timedelta
 from urllib.parse import urlencode, urlparse
@@ -26,6 +27,8 @@ from .serializers import (
     AdminInvoiceSerializer, InvoiceCreateSerializer, InvoiceSerializer, InvoiceUpdateSerializer,
     MarkPaidSerializer, PaymentSerializer, ResidentRowSerializer, ResidentUpdateSerializer,
 )
+
+logger = logging.getLogger("billing")
 
 
 class Page(PageNumberPagination):
@@ -155,12 +158,12 @@ class MyPaymentView(Authed):
 
 
 @csrf_exempt
-def provider_webhook(request, code):
+def provider_webhook(request, code, **route):
     provider = get_provider()
     if request.method != "POST" or not provider or provider.code != code:
         raise Http404
     try:
-        res = provider.parse_webhook(request)
+        res = provider.parse_webhook(request, **route)
     except Exception:
         return HttpResponse("bad request", status=400)
 
@@ -172,6 +175,11 @@ def provider_webhook(request, code):
         payment = qs.filter(provider_payment_id=res.provider_payment_id, provider=code).first()
     if not payment:
         return HttpResponse("unknown payment", status=404)
+
+    if res.succeeded and not provider.matches(payment, res.raw):
+        # подпись верна, но сумма/номер не те — ничего не зачисляем, повтор не нужен
+        logger.error("billing: уведомление %s не совпало с платежом %s", code, payment.pk)
+        return HttpResponse(res.response_body, content_type=res.response_content_type)
 
     with transaction.atomic():
         if res.succeeded:

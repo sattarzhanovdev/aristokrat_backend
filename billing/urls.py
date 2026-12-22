@@ -9,6 +9,7 @@ urlpatterns = [
     path("api/billing/payments/<int:pk>/", views.MyPaymentView.as_view()),
     # платёжные системы
     path("api/billing/webhook/<slug:code>/", views.provider_webhook, name="billing-webhook"),
+    path("api/billing/webhook/<slug:code>/<int:pk>/<str:token>/", views.provider_webhook),
     path("api/billing/demo/<str:token>/", views.demo_checkout, name="billing-demo-checkout"),
     # админ-панель
     path("api/admin/overview/", views.AdminOverviewView.as_view()),

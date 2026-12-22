@@ -188,3 +188,17 @@ BILLING_SERVICE_APARTMENTS = ["10000"]
 # Если житель нажал «Оплатить» повторно, пока прошлая попытка ещё открыта,
 # отдаём ту же ссылку, чтобы не было двух списаний за один счёт.
 BILLING_PENDING_REUSE_MINUTES = 15
+# Публичный адрес этого сервера — из него строится адрес уведомлений для платёжной системы.
+BILLING_PUBLIC_URL = os.getenv("BILLING_PUBLIC_URL", "https://aristokratamanat.pythonanywhere.com")
+
+# ---------- Finik (BILLING_PROVIDER=finik) ----------
+# Все ключи — только в переменных окружения сервера, никогда в коде и не во фронтенде.
+# Без любого из трёх ключей онлайн-оплата считается выключенной.
+FINIK_API_KEY = os.getenv("FINIK_API_KEY", "")         # x-api-key из кабинета Finik
+FINIK_ACCOUNT_ID = os.getenv("FINIK_ACCOUNT_ID", "")   # счёт Finik, куда приходят деньги
+# Свой приватный RSA-ключ (PEM). В одну строку можно записать с \n вместо переводов строк.
+FINIK_PRIVATE_KEY = os.getenv("FINIK_PRIVATE_KEY", "").replace("\\n", "\n")
+FINIK_BETA = os.getenv("FINIK_BETA", "0") == "1"       # 1 — тестовый контур Finik, деньги не списываются
+FINIK_NAME = os.getenv("FINIK_NAME", "Aristokrat")     # название на странице оплаты
+FINIK_QR_TTL_MINUTES = int(os.getenv("FINIK_QR_TTL_MINUTES") or 60)  # сколько живёт QR
+FINIK_TIMEOUT_SECONDS = int(os.getenv("FINIK_TIMEOUT_SECONDS") or 15)

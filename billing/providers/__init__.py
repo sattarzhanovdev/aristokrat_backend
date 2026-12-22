@@ -2,7 +2,7 @@
 Платёжные провайдеры.
 
 Чтобы подключить реальную платёжную систему (Freedom Pay, Mbank, O!Деньги,
-Kaspi и т.п.), достаточно написать класс-наследник BaseProvider с двумя
+Kaspi и т.п.; Finik уже подключён — providers/finik.py), достаточно написать класс-наследник BaseProvider с двумя
 методами и указать его код в settings.BILLING_PROVIDER:
 
     create_checkout(payment, request) -> CheckoutResult
@@ -46,14 +46,31 @@ class BaseProvider:
     def create_checkout(self, payment, request) -> CheckoutResult:  # pragma: no cover
         raise NotImplementedError
 
-    def parse_webhook(self, request) -> WebhookResult:  # pragma: no cover
+    def parse_webhook(self, request, **route) -> WebhookResult:  # pragma: no cover
         raise NotImplementedError
+
+    @staticmethod
+    def configured():
+        """Хватает ли настроек (ключей), чтобы провайдер работал."""
+        return True
+
+    @staticmethod
+    def matches(payment, raw) -> bool:
+        """Успешное уведомление действительно про этот платёж (сумма, номер и т.п.)."""
+        return True
 
 
 def _registry():
     from .demo import DemoProvider
 
-    return {p.code: p for p in (DemoProvider,)}
+    providers = [DemoProvider]
+    try:  # нужны cryptography и requests (req.txt); без них Finik недоступен, остальное работает
+        from .finik import FinikProvider
+
+        providers.append(FinikProvider)
+    except ImportError:
+        pass
+    return {p.code: p for p in providers}
 
 
 def get_provider():
@@ -62,4 +79,6 @@ def get_provider():
     if not code:
         return None
     cls = _registry().get(code)
-    return cls() if cls else None
+    if not cls or not cls.configured():  # без ключей онлайн-оплата выключена, а не падает
+        return None
+    return cls()
