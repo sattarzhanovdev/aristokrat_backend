@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, generics, viewsets
@@ -55,6 +56,23 @@ class ApartmentViewSet(viewsets.ModelViewSet):
 
     def get_serializer_class(self):
         return ApartmentListSerializer if self.action == "list" else ApartmentSerializer
+
+    def get_queryset(self):
+        """Фильтры списка: ?entrance=2 (номер подъезда), ?house=1, ?search=12 (номер квартиры или имя)."""
+        qs = super().get_queryset()
+        if self.action != "list":
+            return qs
+        params = self.request.query_params
+        entrance = (params.get("entrance") or "").strip()
+        if entrance.isdigit():
+            qs = qs.filter(entrance__number=int(entrance))
+        house = (params.get("house") or "").strip()
+        if house.isdigit():
+            qs = qs.filter(entrance__house__number=int(house))
+        search = (params.get("search") or "").strip()
+        if search:
+            qs = qs.filter(Q(number__istartswith=search) | Q(owner_name__icontains=search))
+        return qs
 
 
 # ---------- LISTS ----------
