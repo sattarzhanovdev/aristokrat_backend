@@ -211,3 +211,9 @@ FINIK_BETA = os.getenv("FINIK_BETA", "0") == "1"       # 1 — тестовый 
 FINIK_NAME = (os.getenv("FINIK_NAME") or "Aristokrat")     # название на странице оплаты
 FINIK_QR_TTL_MINUTES = int(os.getenv("FINIK_QR_TTL_MINUTES") or 60)  # сколько живёт QR
 FINIK_TIMEOUT_SECONDS = int(os.getenv("FINIK_TIMEOUT_SECONDS") or 15)
+# Посредник в КР (relay/finik_relay.py), если Finik не пускает IP хостинга. Пусто — запросы напрямую.
+FINIK_RELAY_URL = os.getenv("FINIK_RELAY_URL", "")      # например https://finik-relay.example.kg
+FINIK_RELAY_TOKEN = os.getenv("FINIK_RELAY_TOKEN", "")  # тот же пароль, что RELAY_TOKEN у посредника
+# 1 — запрос в Finik отправляет мобильное приложение жителя (с его IP в КР), сервер только подписывает.
+# Нужно, пока Finik не пускает IP хостинга. В веб-версии оплата тогда недоступна.
+FINIK_CLIENT_SEND = os.getenv("FINIK_CLIENT_SEND", "0") == "1"

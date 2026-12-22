@@ -49,6 +49,17 @@ class BaseProvider:
     def parse_webhook(self, request, **route) -> WebhookResult:  # pragma: no cover
         raise NotImplementedError
 
+    # True — запрос к провайдеру отправляет приложение жителя (сервер только подписывает)
+    client_send = False
+
+    def client_request(self, payment):  # pragma: no cover
+        """(provider_payment_id, {url, method, headers, body}) для отправки из приложения."""
+        raise NotImplementedError
+
+    @staticmethod
+    def valid_checkout_url(url) -> bool:
+        return False
+
     @staticmethod
     def configured():
         """Хватает ли настроек (ключей), чтобы провайдер работал."""

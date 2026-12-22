@@ -160,3 +160,172 @@ class FinikFlowTests(TestCase):
         with patch.object(finik, "BETA_PUBLIC_KEY", FINIK_PUBLIC):
             self.assertEqual(self.webhook(p).status_code, 200)
         self.assertIn("тест", get_provider().title)
+
+
+@override_settings(BILLING_PROVIDER="finik", FINIK_ACCOUNT_ID="acc-1", FINIK_API_KEY="key-1",
+                   FINIK_PRIVATE_KEY=OUR_PRIVATE, FINIK_BETA=False, BILLING_PUBLIC_URL="https://srv.test",
+                   FINIK_RELAY_URL="https://relay.kg/", FINIK_RELAY_TOKEN="relay-secret")
+class FinikRelayTests(TestCase):
+    def setUp(self):
+        self.r1 = make_user("r1", apartment_no="12")
+        self.inv = Invoice.objects.create(user=self.r1, title="Паркинг", amount="10", due_date=today())
+
+    def pay(self):
+        ok = Mock(status_code=302, headers={"location": "https://qr.finik.kg/abc"}, text="")
+        with patch.object(finik.requests, "post", return_value=ok) as post:
+            r = client_for(self.r1).post(f"/api/billing/invoices/{self.inv.pk}/pay/", {}, format="json")
+        return r, post
+
+    def test_goes_through_relay_but_signed_for_finik(self):
+        r, post = self.pay()
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(post.call_args.args[0], "https://relay.kg/v1/payment")
+        kw = post.call_args.kwargs
+        self.assertEqual(kw["headers"]["x-relay-token"], "relay-secret")
+        body = json.loads(kw["data"])
+        api = {k: v for k, v in kw["headers"].items() if k.startswith("x-api-")}
+        text = finik.canonical_string("POST", "/v1/payment", {"host": "api.acquiring.averspay.kg", **api}, body)
+        self.assertTrue(finik.verify(text, kw["headers"]["signature"], OUR_PUBLIC))
+
+    @override_settings(FINIK_BETA=True)
+    def test_beta_through_relay(self):
+        _, post = self.pay()
+        self.assertEqual(post.call_args.args[0], "https://relay.kg/beta/v1/payment")
+
+
+class RelayScriptTests(SimpleTestCase):
+    """Посредник пересылает подписанный запрос в Finik как есть и никого не пускает без пароля."""
+
+    def setUp(self):
+        import importlib.util, threading
+        from http.server import ThreadingHTTPServer
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "relay" / "finik_relay.py"
+        spec = importlib.util.spec_from_file_location("finik_relay", path)
+        self.relay = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.relay)
+        self.relay.TOKEN = "t" * 30
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), self.relay.Relay)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_port}"
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def call(self, path, token="t" * 30, **headers):
+        import requests as rq
+        return rq.post(self.base + path, data=b'{"Amount":10}', allow_redirects=False,
+                       headers={"x-relay-token": token, "x-api-key": "k", "x-api-timestamp": "1",
+                                "signature": "s", "content-type": "application/json", **headers}, timeout=5)
+
+    def test_forwards_to_finik_and_returns_location(self):
+        upstream = Mock(status=302, getheader=lambda h: {"location": "https://qr.finik.kg/x",
+                                                          "content-type": "application/json"}.get(h))
+        upstream.read.return_value = b""
+        with patch.object(self.relay.http.client, "HTTPSConnection") as conn:
+            conn.return_value.getresponse.return_value = upstream
+            r = self.call("/v1/payment", **{"x-other": "secret"})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.headers["Location"], "https://qr.finik.kg/x")
+        conn.assert_called_with("api.acquiring.averspay.kg", timeout=self.relay.TIMEOUT)
+        args, kw = conn.return_value.request.call_args
+        self.assertEqual(args[:2], ("POST", "/v1/payment"))
+        sent = kw["headers"]
+        self.assertEqual(sent["Host"], "api.acquiring.averspay.kg")
+        self.assertEqual(sent["signature"], "s")
+        self.assertNotIn("x-relay-token", {k.lower() for k in sent})   # пароль посредника в Finik не уходит
+        self.assertNotIn("x-other", {k.lower() for k in sent})
+        self.assertEqual(kw["body"], b'{"Amount":10}')
+
+    def test_beta_route(self):
+        upstream = Mock(status=401, getheader=lambda h: None)
+        upstream.read.return_value = b"{}"
+        with patch.object(self.relay.http.client, "HTTPSConnection") as conn:
+            conn.return_value.getresponse.return_value = upstream
+            self.assertEqual(self.call("/beta/v1/payment").status_code, 401)
+        conn.assert_called_with("beta.api.acquiring.averspay.kg", timeout=self.relay.TIMEOUT)
+
+    def test_rejects_without_token_and_other_paths(self):
+        with patch.object(self.relay.http.client, "HTTPSConnection") as conn:
+            self.assertEqual(self.call("/v1/payment", token="wrong").status_code, 403)
+            self.assertEqual(self.call("/v1/other").status_code, 404)
+            self.assertEqual(self.call("/v1/payment", token="").status_code, 403)
+        conn.assert_not_called()
+
+
+@override_settings(BILLING_PROVIDER="finik", FINIK_ACCOUNT_ID="acc-1", FINIK_API_KEY="key-1",
+                   FINIK_PRIVATE_KEY=OUR_PRIVATE, FINIK_BETA=False, BILLING_PUBLIC_URL="https://srv.test",
+                   FINIK_CLIENT_SEND=True, FINIK_RELAY_URL="")
+@patch.object(finik, "PROD_PUBLIC_KEY", FINIK_PUBLIC)
+class FinikFromAppTests(TestCase):
+    """Пока Finik не пускает IP хостинга: сервер подписывает, запрос шлёт приложение жителя."""
+
+    def setUp(self):
+        self.r1 = make_user("r1", apartment_no="12")
+        self.c = client_for(self.r1)
+        self.inv = Invoice.objects.create(user=self.r1, title="Паркинг", amount="10", due_date=today())
+
+    def pay(self, **data):
+        with patch.object(finik.requests, "post") as post:
+            r = self.c.post(f"/api/billing/invoices/{self.inv.pk}/pay/", data, format="json")
+        post.assert_not_called()  # сервер сам в Finik не ходит
+        return r
+
+    def test_web_gets_hint_and_no_payment(self):
+        r = self.pay()
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("мобильном приложении", r.json()["message"])
+        self.assertFalse(Payment.objects.exists())
+        self.assertTrue(self.c.get("/api/billing/me/").json()["online_payment"]["app_only"])
+
+    def test_app_gets_signed_request_without_private_key(self):
+        r = self.pay(client_send=True)
+        self.assertEqual(r.status_code, 201)
+        req = r.json()["provider_request"]
+        self.assertEqual(req["url"], "https://api.acquiring.averspay.kg/v1/payment")
+        self.assertNotIn("PRIVATE", json.dumps(req))
+        body = json.loads(req["body"])
+        self.assertEqual(req["body"], finik.canonical_json(body))  # отправлять ровно эту строку
+        p = Payment.objects.get()
+        self.assertEqual(body["PaymentId"], p.provider_payment_id)
+        self.assertEqual(body["Amount"], 10)
+        api = {k: v for k, v in req["headers"].items() if k.startswith("x-api-")}
+        text = finik.canonical_string("POST", "/v1/payment", {"host": "api.acquiring.averspay.kg", **api}, body)
+        self.assertTrue(finik.verify(text, req["headers"]["signature"], OUR_PUBLIC))
+
+    def test_app_reports_link_and_second_tap_reuses_it(self):
+        pid = self.pay(client_send=True).json()["payment_id"]
+        url = f"/api/billing/payments/{pid}/checkout/"
+        self.assertEqual(self.c.post(url, {"checkout_url": "https://evil.example/x"}, format="json").status_code, 400)
+        self.assertEqual(self.c.post(url, {"checkout_url": "https://qr.finik.kg.evil.com/x"}, format="json").status_code, 400)
+        ok = self.c.post(url, {"checkout_url": "https://qr.finik.kg/abc"}, format="json")
+        self.assertEqual(ok.status_code, 200)
+        again = self.pay(client_send=True).json()
+        self.assertEqual(again, {"payment_id": pid, "checkout_url": "https://qr.finik.kg/abc"})
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_app_reports_failure(self):
+        pid = self.pay(client_send=True).json()["payment_id"]
+        self.c.post(f"/api/billing/payments/{pid}/checkout/", {"error": "403", "status": 403}, format="json")
+        self.assertEqual(Payment.objects.get().status, Payment.STATUS_FAILED)
+        self.assertEqual(self.pay(client_send=True).status_code, 201)  # можно попробовать снова
+
+    def test_other_resident_cannot_touch_payment(self):
+        pid = self.pay(client_send=True).json()["payment_id"]
+        other = client_for(make_user("r2", apartment_no="13"))
+        r = other.post(f"/api/billing/payments/{pid}/checkout/", {"checkout_url": "https://qr.finik.kg/x"}, format="json")
+        self.assertEqual(r.status_code, 404)
+
+    def test_webhook_still_pays_invoice(self):
+        self.pay(client_send=True)
+        p = Payment.objects.get()
+        payload = {"id": "t1_DEBIT", "transactionId": "t1", "status": "succeeded", "amount": 10,
+                   "fields": {"amount": 10, "paymentId": p.provider_payment_id}, "data": {"accountId": "acc-1"}}
+        path = f"/api/billing/webhook/finik/{p.pk}/{finik.webhook_token(p.pk)}/"
+        text = finik.canonical_string("POST", path, {"host": "testserver", "x-api-timestamp": "1"}, payload)
+        r = self.client.generic("POST", path, json.dumps(payload), content_type="application/json",
+                                HTTP_X_API_TIMESTAMP="1", HTTP_SIGNATURE=finik.sign(text, FINIK_PRIVATE))
+        self.assertEqual(r.status_code, 200)
+        self.inv.refresh_from_db()
+        self.assertEqual(self.inv.status, Invoice.STATUS_PAID)

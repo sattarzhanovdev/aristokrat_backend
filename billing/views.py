@@ -54,7 +54,12 @@ class AdminView(APIView):
 
 def online_payment_info():
     provider = get_provider()
-    return {"enabled": bool(provider), "title": provider.title if provider else ""}
+    return {
+        "enabled": bool(provider),
+        "title": provider.title if provider else "",
+        # оплатить можно только из мобильного приложения (запрос к провайдеру шлёт телефон жителя)
+        "app_only": bool(provider and provider.client_send),
+    }
 
 
 def _safe_return_url(url):
@@ -109,6 +114,13 @@ class PayInvoiceView(Authed):
                 {"message": "Онлайн-оплата пока не подключена. Оплатите администратору."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        from_app = bool(request.data.get("client_send"))
+        if provider.client_send and not from_app:
+            return Response(
+                {"message": "Онлайн-оплата доступна в мобильном приложении «Аристократ». "
+                            "Или оплатите администратору."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         with transaction.atomic():
             inv = get_object_or_404(Invoice.objects.select_for_update(), pk=pk, user=request.user)
             if not inv.is_open:
@@ -129,6 +141,12 @@ class PayInvoiceView(Authed):
                 provider=provider.code,
                 return_url=_safe_return_url(request.data.get("return_url")),
             )
+        if provider.client_send:
+            # сервер только подписывает, в провайдер запрос отправит приложение
+            pid, req = provider.client_request(payment)
+            payment.provider_payment_id = pid
+            payment.save(update_fields=["provider_payment_id"])
+            return Response({"payment_id": payment.pk, "provider_request": req}, status=status.HTTP_201_CREATED)
         try:
             result = provider.create_checkout(payment, request)
         except Exception as e:  # провайдер недоступен — не оставляем «висящий» платёж
@@ -155,6 +173,26 @@ class MyPaymentView(Authed):
             "invoice": InvoiceSerializer(p.invoice).data,
             "state": BillingState(request.user).as_dict(),
         })
+
+
+class MyPaymentCheckoutView(Authed):
+    """Приложение сообщает, что ответил провайдер: ссылку на оплату (или ошибку).
+    Ссылка нужна, чтобы при повторном нажатии «Оплатить» открыть тот же платёж, а не создать второй."""
+
+    def post(self, request, pk):
+        p = get_object_or_404(Payment, pk=pk, invoice__user=request.user, status=Payment.STATUS_PENDING)
+        provider = get_provider()
+        url = str(request.data.get("checkout_url") or "")
+        if url:
+            if not provider or provider.code != p.provider or not provider.valid_checkout_url(url):
+                return Response({"message": "Неверная ссылка на оплату"}, status=status.HTTP_400_BAD_REQUEST)
+            if not p.checkout_url:
+                p.checkout_url = url
+                p.save(update_fields=["checkout_url"])
+            return Response({"payment_id": p.pk, "checkout_url": p.checkout_url})
+        p.fail({"error": str(request.data.get("error") or "приложение не смогло открыть оплату")[:300],
+                "status": request.data.get("status")})
+        return Response({"payment_id": p.pk, "status": p.status})
 
 
 @csrf_exempt

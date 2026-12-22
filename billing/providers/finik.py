@@ -121,7 +121,13 @@ class FinikProvider(BaseProvider):
     def configured():
         return bool(settings.FINIK_API_KEY and settings.FINIK_ACCOUNT_ID and settings.FINIK_PRIVATE_KEY)
 
-    def create_checkout(self, payment, request):
+    @property
+    def client_send(self):
+        """Запрос в Finik отправляет приложение жителя (с IP в КР), сервер только подписывает."""
+        return bool(settings.FINIK_CLIENT_SEND)
+
+    def _signed_request(self, payment):
+        """Подписанный запрос на создание платежа: (PaymentId, адрес Finik, заголовки, тело-строка)."""
         from ..views import _with_params  # общий помощник для адреса возврата
 
         base = BETA_URL if settings.FINIK_BETA else PROD_URL
@@ -144,21 +150,38 @@ class FinikProvider(BaseProvider):
             },
         }
         headers = {"x-api-key": settings.FINIK_API_KEY, "x-api-timestamp": str(int(time.time() * 1000))}
+        # подпись всегда для настоящего адреса Finik, кто бы ни отправлял запрос
         text = canonical_string("POST", PAYMENT_PATH, {"host": urlsplit(base).netloc, **headers}, body)
+        send = {**headers, "Content-Type": "application/json", "signature": sign(text, settings.FINIK_PRIVATE_KEY)}
+        return provider_payment_id, base + PAYMENT_PATH, send, canonical_json(body)
+
+    def client_request(self, payment):
+        """Для приложения: подписанный запрос, который оно само отправит в Finik.
+        Приватный ключ не уходит: подпись действует только для этого платежа и этой суммы."""
+        pid, url, headers, body = self._signed_request(payment)
+        return pid, {"url": url, "method": "POST", "headers": headers, "body": body}
+
+    def create_checkout(self, payment, request):
+        pid, url, send, body = self._signed_request(payment)
+        relay = settings.FINIK_RELAY_URL.rstrip("/")
+        if relay:  # Finik не пускает IP хостинга — идём через посредника в КР (relay/finik_relay.py)
+            url = relay + ("/beta" if settings.FINIK_BETA else "") + PAYMENT_PATH
+            send = {**send, "x-relay-token": settings.FINIK_RELAY_TOKEN}
         response = requests.post(
-            base + PAYMENT_PATH,
-            data=canonical_json(body).encode(),
-            allow_redirects=False,
-            headers={**headers, "content-type": "application/json", "signature": sign(text, settings.FINIK_PRIVATE_KEY)},
+            url, data=body.encode(), allow_redirects=False, headers=send,
             timeout=settings.FINIK_TIMEOUT_SECONDS,
         )
-        url = response.headers.get("location", "")
-        if response.status_code != 302 or not url.startswith("https://"):
+        link = response.headers.get("location", "")
+        if response.status_code != 302 or not self.valid_checkout_url(link):
             log.error("finik: платёж %s, ответ %s: %s", payment.pk, response.status_code, response.text[:300])
             raise RuntimeError(f"Finik ответил {response.status_code}")
-        return CheckoutResult(
-            url=url, provider_payment_id=provider_payment_id, raw={"beta": bool(settings.FINIK_BETA)},
-        )
+        return CheckoutResult(url=link, provider_payment_id=pid, raw={"beta": bool(settings.FINIK_BETA)})
+
+    @staticmethod
+    def valid_checkout_url(url) -> bool:
+        """Ссылка на оплату — только страница Finik (её присылает и приложение, поэтому проверяем)."""
+        u = urlsplit(url or "")
+        return u.scheme == "https" and (u.hostname or "").endswith(".finik.kg")
 
     def parse_webhook(self, request, pk=None, token=None):
         """Finik шлёт уведомление только об успешной оплате. Невалидное — исключение (ответ 400)."""

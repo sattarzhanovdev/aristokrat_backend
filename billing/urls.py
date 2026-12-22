@@ -7,6 +7,7 @@ urlpatterns = [
     path("api/billing/me/", views.MyBillingView.as_view()),
     path("api/billing/invoices/<int:pk>/pay/", views.PayInvoiceView.as_view()),
     path("api/billing/payments/<int:pk>/", views.MyPaymentView.as_view()),
+    path("api/billing/payments/<int:pk>/checkout/", views.MyPaymentCheckoutView.as_view()),
     # платёжные системы
     path("api/billing/webhook/<slug:code>/", views.provider_webhook, name="billing-webhook"),
     path("api/billing/webhook/<slug:code>/<int:pk>/<str:token>/", views.provider_webhook),
