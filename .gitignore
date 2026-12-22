@@ -1,0 +1,4 @@
+# Секреты: ключи Finik, SECRET_KEY. Никогда не коммитить.
+.env
+.env.*
+!.env.example

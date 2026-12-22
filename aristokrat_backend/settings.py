@@ -4,8 +4,17 @@ import os
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Секреты (ключи Finik и т.п.) — из файла .env рядом с manage.py, если он есть.
+# Переменные, уже заданные в окружении, не перезаписываются.
+try:
+    from dotenv import load_dotenv
 
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "dev-secret")
+    load_dotenv(BASE_DIR / ".env")
+except ImportError:
+    pass
+
+
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY") or "dev-secret"
 DEBUG = True
 ALLOWED_HOSTS = ["*"]
 
@@ -172,14 +181,14 @@ JAZZMIN_UI_TWEAKS = {
 
 # ---------- Счета и оплаты ----------
 # Валюта счетов (ISO-код) и как её показывать людям.
-BILLING_CURRENCY = os.getenv("BILLING_CURRENCY", "KGS")
-BILLING_CURRENCY_LABEL = os.getenv("BILLING_CURRENCY_LABEL", "сом")
+BILLING_CURRENCY = (os.getenv("BILLING_CURRENCY") or "KGS")
+BILLING_CURRENCY_LABEL = (os.getenv("BILLING_CURRENCY_LABEL") or "сом")
 # Онлайн-оплата: "" — выключена (только отметка админом), "demo" — тестовая страница
 # оплаты БЕЗ списания денег (житель сможет «оплатить» сам — только для проверки!).
 # Сюда же подставляется код реального провайдера, когда он будет подключён.
 BILLING_PROVIDER = os.getenv("BILLING_PROVIDER", "")
 # Куда вернуть жителя после оплаты, если приложение не передало свой адрес.
-BILLING_RETURN_URL = os.getenv("BILLING_RETURN_URL", "https://aristokrat-app.netlify.app/bills")
+BILLING_RETURN_URL = (os.getenv("BILLING_RETURN_URL") or "https://aristokrat-app.netlify.app/bills")
 BILLING_EXTRA_RETURN_ORIGINS = ["capacitor://localhost", "http://localhost"]
 BILLING_SUPPORT_PHONE = os.getenv("BILLING_SUPPORT_PHONE", "")
 # Служебные аккаунты (мусоровоз и т.п.): номер «квартиры» 10000. Массовые счета
@@ -189,7 +198,7 @@ BILLING_SERVICE_APARTMENTS = ["10000"]
 # отдаём ту же ссылку, чтобы не было двух списаний за один счёт.
 BILLING_PENDING_REUSE_MINUTES = 15
 # Публичный адрес этого сервера — из него строится адрес уведомлений для платёжной системы.
-BILLING_PUBLIC_URL = os.getenv("BILLING_PUBLIC_URL", "https://aristokratamanat.pythonanywhere.com")
+BILLING_PUBLIC_URL = (os.getenv("BILLING_PUBLIC_URL") or "https://aristokratamanat.pythonanywhere.com")
 
 # ---------- Finik (BILLING_PROVIDER=finik) ----------
 # Все ключи — только в переменных окружения сервера, никогда в коде и не во фронтенде.
@@ -199,6 +208,6 @@ FINIK_ACCOUNT_ID = os.getenv("FINIK_ACCOUNT_ID", "")   # счёт Finik, куд�
 # Свой приватный RSA-ключ (PEM). В одну строку можно записать с \n вместо переводов строк.
 FINIK_PRIVATE_KEY = os.getenv("FINIK_PRIVATE_KEY", "").replace("\\n", "\n")
 FINIK_BETA = os.getenv("FINIK_BETA", "0") == "1"       # 1 — тестовый контур Finik, деньги не списываются
-FINIK_NAME = os.getenv("FINIK_NAME", "Aristokrat")     # название на странице оплаты
+FINIK_NAME = (os.getenv("FINIK_NAME") or "Aristokrat")     # название на странице оплаты
 FINIK_QR_TTL_MINUTES = int(os.getenv("FINIK_QR_TTL_MINUTES") or 60)  # сколько живёт QR
 FINIK_TIMEOUT_SECONDS = int(os.getenv("FINIK_TIMEOUT_SECONDS") or 15)

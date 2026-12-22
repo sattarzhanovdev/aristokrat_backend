@@ -8,3 +8,4 @@ PyJWT==2.10.1
 sqlparse==0.5.3
 cryptography>=42
 requests>=2.31
+python-dotenv>=1.0
